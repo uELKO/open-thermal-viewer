@@ -1,0 +1,29 @@
+plugins { id "com.android.application" }
+
+// Release key: put signing.properties (storeFile, storePassword, keyAlias, keyPassword) into the project
+// root. It is git-ignored; without it, release builds stay unsigned.
+def signing = new Properties()
+def signingFile = rootProject.file("signing.properties")
+if (signingFile.exists()) signingFile.withInputStream { signing.load(it) }
+
+android {
+    namespace "io.github.uelko.openthermalviewer"
+    compileSdk 34
+    defaultConfig {
+        applicationId "io.github.uelko.openthermalviewer"
+        minSdk 29
+        targetSdk 34
+        versionCode 4
+        versionName "0.4.0"
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    signingConfigs {
+        if (signingFile.exists()) {
+            release {
+                storeFile rootProject.file(signing.storeFile); storePassword signing.storePassword
+                keyAlias signing.keyAlias; keyPassword signing.keyPassword
+            }
+        }
+    }
+    buildTypes { release { if (signingFile.exists()) signingConfig signingConfigs.release } }
+}

@@ -1,0 +1,136 @@
+package io.github.uelko.openthermalviewer;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.view.View;
+
+/** Button of the bottom bar: icon on a 24 unit grid plus label. */
+public final class IconButton extends View {
+    public static final int FREEZE = 0, SHUTTER = 1, PHOTO = 2, PALETTE = 3, MENU = 4;
+
+    private final int icon;
+    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final float density;
+    private String label;
+    private boolean on;
+
+    public IconButton(Context c, int icon, String label) {
+        super(c);
+        this.icon = icon;
+        density = c.getResources().getDisplayMetrics().density;
+        setLabel(label);
+        setClickable(true);
+        setFocusable(true);
+    }
+
+    public void setLabel(String s) {
+        label = s;
+        setContentDescription(s);
+        invalidate();
+    }
+
+    public void setOn(boolean v) {
+        on = v;
+        invalidate();
+    }
+
+    @Override protected void onDraw(Canvas c) {
+        int colour = !isEnabled() ? 0xFF56606A : on ? 0xFF9BE0FF : 0xFFF2F4F5;
+        float d = density, cx = getWidth() / 2f, cy = getHeight() / 2f;
+        if (isPressed()) {
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFF242B31);
+            c.drawRoundRect(new RectF(4 * d, 4 * d, getWidth() - 4 * d, getHeight() - 4 * d), 12 * d, 12 * d, p);
+        }
+        c.save();
+        c.rotate(ui, cx, cy);
+        c.save();
+        c.translate(cx - 12 * d, cy - 22 * d);
+        c.scale(d, d);
+        p.setColor(colour);
+        p.setStrokeWidth(2);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStyle(Paint.Style.STROKE);
+        drawIcon(c, colour);
+        c.restore();
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(colour);
+        p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        p.setTextSize(12 * d);
+        p.setTextAlign(Paint.Align.CENTER);
+        c.drawText(label, cx, cy + 20 * d, p);
+        c.restore();
+    }
+
+    private void drawIcon(Canvas c, int colour) {
+        switch (icon) {
+            case FREEZE:
+                if (on) {
+                    Path t = new Path();
+                    t.moveTo(7, 4);
+                    t.lineTo(19, 12);
+                    t.lineTo(7, 20);
+                    t.close();
+                    c.drawPath(t, p);
+                } else {
+                    c.drawLine(8, 5, 8, 19, p);
+                    c.drawLine(16, 5, 16, 19, p);
+                }
+                break;
+            case SHUTTER:                               // shutter flag in front of the sensor
+                c.drawRoundRect(new RectF(3, 5, 21, 19), 2, 2, p);
+                p.setStyle(Paint.Style.FILL);
+                c.drawRect(3, 5, 12, 19, p);
+                break;
+            case PHOTO:
+                c.drawCircle(12, 12, 10, p);
+                p.setStyle(Paint.Style.FILL);
+                c.drawCircle(12, 12, 6.5f, p);
+                break;
+            case PALETTE:
+                p.setStyle(Paint.Style.FILL);
+                int[] lut = io.github.uelko.openthermalviewer.core.Palettes.lut(palette);
+                for (int i = 0; i < 20; i++) {
+                    p.setColor(isEnabled() ? lut[i * 255 / 19] : colour);
+                    c.drawRect(2 + i, 6, 3.05f + i, 18, p);
+                }
+                p.setStyle(Paint.Style.STROKE);
+                p.setColor(colour);
+                p.setStrokeWidth(1.5f);
+                c.drawRoundRect(new RectF(2, 6, 22, 18), 2, 2, p);
+                break;
+            default:
+                float[] knob = {15, 8, 13};
+                for (int i = 0; i < 3; i++) {
+                    float y = 5 + i * 7;
+                    p.setStyle(Paint.Style.STROKE);
+                    c.drawLine(3, y, 21, y, p);
+                    p.setStyle(Paint.Style.FILL);
+                    c.drawCircle(knob[i], y, 3, p);
+                }
+                break;
+        }
+    }
+
+    private int palette, ui;
+
+    /** Turns icon and text so they stay upright when the phone is held sideways. */
+    public void setUi(int degrees) {
+        ui = degrees;
+        invalidate();
+    }
+
+    public void setPalette(int i) {
+        palette = i;
+        invalidate();
+    }
+
+    @Override protected void drawableStateChanged() {
+        super.drawableStateChanged();
+        invalidate();                                   // redraw pressed/enabled state
+    }
+}

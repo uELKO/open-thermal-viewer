@@ -1,0 +1,7 @@
+Open Thermal Viewer
+Unofficial Android app, not affiliated with Thermal Master.
+
+Protocol handling, start sequence, some palettes and the radiometry are ported to Java and modified from
+  https://github.com/ferrolho/thermal-master-viewer (Apache-2.0)
+Protocol notes and the sample frames in tests/fixtures are taken from
+  https://github.com/jvdillon/p3-ir-camera (Apache-2.0)

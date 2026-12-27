@@ -105,7 +105,7 @@ def main():
     side = phone(ui("3_landscape_manual").rotate(90, expand=True)).rotate(-90, expand=True)
     side.resize((1500, round(side.height * 1500 / side.width)), Image.LANCZOS).save(OUT / "landscape.png")
 
-    bordered(Image.open(ROOT / "docs/example-instrument-original.png").convert("RGB")).save(OUT / "example-instrument.png")
+    bordered(Image.open(ROOT / "docs/example-monitor-original.png").convert("RGB")).save(OUT / "example-monitor.png")
 
 
 if __name__ == "__main__":

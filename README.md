@@ -11,17 +11,17 @@ account, no ads, no internet access.
 
 <table>
 <tr>
-<td width="34%"><img src="docs/images/example-instrument.png" alt="Thermal photo of an HP instrument saved with the app"></td>
+<td width="34%"><img src="docs/images/example-monitor.png" alt="Thermal photo of an HP monitor saved with the app"></td>
 <td><img src="docs/images/landscape.png" alt="Phone held sideways with manual temperature range"></td>
 </tr>
 <tr>
-<td>Photo saved with the app: a warm HP instrument.</td>
+<td>Photo saved with the app: a warm HP monitor.</td>
 <td>Held sideways, the layout stays put and only the texts turn.</td>
 </tr>
 </table>
 
 <sub>The interface pictures are rendered on a PC from recorded P3 sensor data (<code>preview.sh</code>); the
-instrument photo comes from a real phone and camera.</sub>
+monitor photo comes from a real phone and camera.</sub>
 
 ## Features
 

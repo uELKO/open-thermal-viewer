@@ -13,6 +13,7 @@ import android.view.View;
 
 import io.github.uelko.openthermalviewer.core.L;
 import io.github.uelko.openthermalviewer.core.Analysis;
+import io.github.uelko.openthermalviewer.core.Capture;
 import io.github.uelko.openthermalviewer.core.Frame;
 import io.github.uelko.openthermalviewer.core.Palettes;
 import io.github.uelko.openthermalviewer.core.Settings;
@@ -63,6 +64,9 @@ public final class ThermalView extends View {
     private FrameSink sink;
     private int sinkRotation;
     private String recording;
+    private Capture loaded;                              // photo under evaluation, null when live
+    private long holdSince;
+    private final RectF holdPill = new RectF();
     private int ui;
 
     private final List<int[]> spots = new ArrayList<int[]>();      // sensor coordinates {x, y}
@@ -188,6 +192,12 @@ public final class ThermalView extends View {
     }
 
     public void setUi(int degrees) {
+        // A photo stays upright for the reader; live, the camera turns together with the phone.
+        if (loaded != null && degrees != ui) {
+            settings.rotation = (settings.rotation + degrees - ui + 360) % 360;
+            zoom = 1;
+            panX = panY = 0;
+        }
         ui = degrees;
         invalidate();
     }
@@ -200,6 +210,89 @@ public final class ThermalView extends View {
     public boolean isFrozen() { return frozen; }
     public boolean hasFrame() { return frame != null; }
     public void resetRange() { a.resetRange(); }
+    public boolean isMeasuring() { return !spots.isEmpty() || !regions.isEmpty(); }
+
+    // ---- Max hold ------------------------------------------------------------
+
+    public void setMaxHold(boolean on) {
+        settings.maxHold = on;
+        restartHold();
+    }
+
+    public void restartHold() {
+        holdSince = System.nanoTime();
+        a.resetHold();
+        refresh(false);
+    }
+
+    // ---- Captures ------------------------------------------------------------
+
+    /** Raw data, settings and measurements of the image shown, or null without an image. */
+    public Capture capture() {
+        if (frame == null) return null;
+        Capture c = new Capture();
+        c.w = a.w;
+        c.h = a.h;
+        c.ir = frame.ir;
+        c.thermal = a.rawValues();
+        c.low = frame.low;
+        c.maxHold = loaded != null ? loaded.maxHold : settings.maxHold;
+        c.time = loaded != null ? loaded.time : System.currentTimeMillis();
+        c.rotation = exportRotation();
+        c.emissivity = settings.emissivity;
+        c.reflected = settings.reflected;
+        c.manual = settings.manual;
+        c.lo = settings.fixedLo;
+        c.hi = settings.fixedHi;
+        c.minSpan = settings.minSpan;
+        c.palette = settings.palette;
+        c.source = settings.source;
+        c.markers = settings.markers;
+        c.spots = copy(spots);
+        c.regions = copy(regions);
+        return c;
+    }
+
+    private static int[][] copy(List<int[]> list) {
+        int[][] r = new int[list.size()][];
+        for (int i = 0; i < r.length; i++) r[i] = list.get(i).clone();
+        return r;
+    }
+
+    /** Shows a saved photo for evaluation instead of live frames. */
+    public void load(Capture c) {
+        loaded = c;
+        settings.noiseFilter = Settings.OFF;             // already filtered when it was taken
+        settings.emissivity = c.emissivity;
+        settings.reflected = c.reflected;
+        settings.manual = c.manual;
+        settings.fixedLo = c.lo;
+        settings.fixedHi = c.hi;
+        settings.minSpan = c.minSpan;
+        settings.palette = c.palette;
+        settings.source = c.source;
+        settings.markers = c.markers;
+        settings.rotation = (c.rotation + ui) % 360;
+        Frame f = new Frame(c.w, c.h);
+        System.arraycopy(c.ir, 0, f.ir, 0, f.ir.length);
+        System.arraycopy(c.thermal, 0, f.thermal, 0, f.thermal.length);
+        f.low = c.low;
+        frame = f;
+        domainLo = domainHi = 0;
+        zoom = 1;
+        panX = panY = 0;
+        a.resetRange();
+        refresh(true);
+        clearMeasurements();                             // after refresh, which clears on a size change
+        for (int[] s : c.spots) spots.add(s.clone());
+        for (int[] r : c.regions) regions.add(r.clone());
+    }
+
+    /** Turns a loaded photo by 90 degrees. */
+    public void turnPhoto() {
+        settings.rotation = (settings.rotation + 90) % 360;
+        resetZoom();
+    }
 
     public void setMessage(String title, String sub) {
         message = title;
@@ -296,6 +389,7 @@ public final class ThermalView extends View {
         textRot = ui;
 
         chip.setEmpty();
+        holdPill.setEmpty();
         if (frame != null) {
             layoutImage();
             bounds = clip;
@@ -310,6 +404,11 @@ public final class ThermalView extends View {
             int n = 0;
             if (frozen) pill(c, L.s("FROZEN", "EINGEFROREN"), 0xFF9BE0FF, -1, -1, n++);
             if (recording != null) pill(c, recording, HOT, -1, -1, n++);
+            if (settings.maxHold) {
+                long t = (System.nanoTime() - holdSince) / 1000000000L;
+                holdPill.set(pill(c, String.format(Locale.US, L.s("MAX HOLD %d:%02d  restart", "MAX-HOLD %d:%02d  neu starten"),
+                        t / 60, t % 60), SPOT, -1, -1, n++));
+            }
             for (String s : warnings) pill(c, s, HOT, -1, -1, n++);
         }
         readouts(c, w);
@@ -700,7 +799,8 @@ public final class ThermalView extends View {
         float y = ih + 38 * d;
         text(c, temp(a.rangeLo), 12 * d, y, 13 * d, TEXT, Paint.Align.LEFT);
         text(c, temp(a.rangeHi), iw - 12 * d, y, 13 * d, TEXT, Paint.Align.RIGHT);
-        text(c, String.format(Locale.getDefault(), "ε %.2f", settings.emissivity), iw / 2f, y, 13 * d, DIM,
+        boolean max = loaded != null ? loaded.maxHold : settings.maxHold;
+        text(c, String.format(Locale.getDefault(), "ε %.2f", settings.emissivity) + (max ? "  max hold" : ""), iw / 2f, y, 13 * d, DIM,
                 Paint.Align.CENTER);
         d = density;
         textRot = ui;
@@ -928,6 +1028,10 @@ public final class ThermalView extends View {
             if (y > bar.bottom + dp(6) && x < dp(96)) callbacks.onRangeValueTapped(false);
             else if (y > bar.bottom + dp(6) && x > getWidth() - dp(96)) callbacks.onRangeValueTapped(true);
             else if (!settings.manual || y > bar.bottom + dp(6)) callbacks.onRangeModeTapped();
+            return;
+        }
+        if (holdPill.contains(x, y)) {
+            restartHold();
             return;
         }
         if (chip.contains(x, y)) {

@@ -32,6 +32,9 @@ monitor photo comes from a real phone and camera.</sub>
 - **Emissivity** and reflected temperature correction
 - **10 palettes:** Iron, Rainbow, Rainbow HC, Arctic, Lava, Blue-red, Hot metal, Amber, White hot, Black hot
 - **Photo** as annotated PNG, optionally with a CSV of every pixel temperature
+- **Gallery and evaluation:** every photo carries its raw sensor data, so you can move spots and areas or change palette,
+  range and emissivity later
+- **Max hold:** shows the highest temperature each pixel has reached
 - **Video:** press and hold the photo button to record the annotated image as MP4
 - Freeze, up to 8× zoom, manual shutter calibration, IR overlay, °C / °F
 - English and German, chosen by the phone language
@@ -57,11 +60,17 @@ remove that line first.
 | Two fingers | Zoom and pan |
 | Tap **Photo/Video** | Save a photo |
 | Hold **Photo/Video** | Start a video; tap **Stop** to finish |
+| Hold **Hold** | Max hold on or off; tap its label in the image to restart |
+| **Gallery** | Open saved photos and videos, tap a photo to evaluate it |
 | Tap **Auto / Manual** | Switch the temperature range mode |
 | Drag the handles or tap a number below the scale | Set the manual limits |
 
 Photos are saved to `Pictures/OpenThermalViewer`, videos to `Movies/OpenThermalViewer`, CSV files to
 `Download/OpenThermalViewer`.
+
+**Raw data in photos.** The PNG is an ordinary picture for every other program. The raw data sits in a private `thRm`
+chunk inside the file. Copying the file keeps it, but messengers and image editors usually strip it. Saving an evaluation
+replaces the picture and keeps the raw data. The gallery lists only photos taken by the current installation of the app.
 
 **Automatic calibration.** The camera closes its shutter about every 90 seconds, which clicks and freezes the image for a
 moment. You can switch this off under **Options**, for example for a video. Readings drift while it is off, so press
@@ -106,9 +115,12 @@ second, each holding an IR brightness image and a 16-bit temperature image in 1/
 core/Protocol         18-byte commands and CRC16
 core/FrameAssembler   bulk packets -> frames, resynchronisation
 core/CameraSession    start sequence, read loop, commands, automatic restart
-core/Analysis         raw -> °C, noise filter, emissivity, colour image
+core/Analysis         raw -> °C, noise filter, max hold, emissivity, colour image
+core/Capture          raw data and evaluation inside the PNG
 AndroidUsbPort        Android USB host API
 ThermalView           image, measurements, scale, gestures, export
+VideoRecorder         MP4 recording
+GalleryView           saved photos and videos
 PanelView             palettes, options, keypad, diagnostics
 ```
 

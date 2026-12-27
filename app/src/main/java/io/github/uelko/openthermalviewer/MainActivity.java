@@ -3,6 +3,7 @@ package io.github.uelko.openthermalviewer;
 import android.Manifest;
 import android.app.Activity;
 import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -14,6 +15,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -26,6 +28,7 @@ import android.widget.LinearLayout;
 
 import io.github.uelko.openthermalviewer.core.L;
 import io.github.uelko.openthermalviewer.core.CameraSession;
+import io.github.uelko.openthermalviewer.core.Capture;
 import io.github.uelko.openthermalviewer.core.Frame;
 import io.github.uelko.openthermalviewer.core.Palettes;
 import io.github.uelko.openthermalviewer.core.Protocol;
@@ -37,12 +40,16 @@ import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 
-public final class MainActivity extends Activity implements CameraSession.Listener, ThermalView.Callbacks {
+public final class MainActivity extends Activity implements CameraSession.Listener, ThermalView.Callbacks,
+        GalleryView.Callbacks {
     private static final String ACTION_PERMISSION = "io.github.uelko.openthermalviewer.USB_PERMISSION";
     private static final int FLAG_MUTABLE = 1 << 25, RECEIVER_NOT_EXPORTED = 4;
 
@@ -55,7 +62,16 @@ public final class MainActivity extends Activity implements CameraSession.Listen
 
     private PanelView panel;
     private IconButton[] buttons;
-    private IconButton freeze, shutter, photo, palette;
+    private IconButton freeze, shutter, photo, gallery, palette, reviewPalette;
+
+    // Gallery and evaluation lie on top of the live view, which keeps running underneath
+    private final ExecutorService disk = Executors.newSingleThreadExecutor();
+    private final ExecutorService thumbs = Executors.newSingleThreadExecutor();
+    private GalleryView galleryView;
+    private View reviewPage;
+    private ThermalView review;
+    private GalleryView.Item reviewed;
+    private byte[] reviewFile, reviewState;              // file as read, evaluation as opened or last saved
     private OrientationEventListener tilt;
     private int turn;
     private UsbManager usb;
@@ -77,6 +93,15 @@ public final class MainActivity extends Activity implements CameraSession.Listen
         view.callbacks = this;
         freeze = button(IconButton.FREEZE, L.s("Hold", "Halten"), new View.OnClickListener() {
             @Override public void onClick(View v) { setFrozen(!view.isFrozen()); }
+        });
+        freeze.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View v) {
+                setMaxHold(!settings.maxHold);
+                return true;
+            }
+        });
+        gallery = button(IconButton.GALLERY, L.s("Gallery", "Galerie"), new View.OnClickListener() {
+            @Override public void onClick(View v) { openGallery(); }
         });
         shutter = button(IconButton.SHUTTER, L.s("Shutter", "Abgleich"), new View.OnClickListener() {
             @Override public void onClick(View v) { if (session != null) session.send(Protocol.SHUTTER); }
@@ -102,20 +127,40 @@ public final class MainActivity extends Activity implements CameraSession.Listen
         });
 
         // The layout always stays portrait; only texts and icons turn when the phone is held sideways.
-        int barHeight = Math.round(76 * getResources().getDisplayMetrics().density);
         int match = LinearLayout.LayoutParams.MATCH_PARENT;
-        LinearLayout bar = new LinearLayout(this);
-        buttons = new IconButton[]{freeze, shutter, photo, palette, menu};
-        for (IconButton x : buttons) bar.addView(x, new LinearLayout.LayoutParams(0, match, 1));
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.addView(view, new LinearLayout.LayoutParams(match, 0, 1));
-        column.addView(bar, new LinearLayout.LayoutParams(match, barHeight));
+        review = new ThermalView(this);
+        review.callbacks = this;
+        reviewPalette = button(IconButton.PALETTE, "Palette", new View.OnClickListener() {
+            @Override public void onClick(View v) { openPalettes(); }
+        });
+        IconButton[] tools = {
+                button(IconButton.BACK, L.s("Back", "Zurück"), new View.OnClickListener() {
+                    @Override public void onClick(View v) { leaveReview(); }
+                }),
+                button(IconButton.SAVE, L.s("Save", "Speichern"), new View.OnClickListener() {
+                    @Override public void onClick(View v) { saveReview(null); }
+                }),
+                button(IconButton.SHARE, L.s("Share", "Teilen"), new View.OnClickListener() {
+                    @Override public void onClick(View v) { shareReview(); }
+                }),
+                reviewPalette,
+                button(IconButton.MENU, L.s("Options", "Optionen"), new View.OnClickListener() {
+                    @Override public void onClick(View v) { openReviewOptions(0); }
+                })};
+        IconButton[] live = {freeze, shutter, photo, gallery, palette, menu};
+        buttons = new IconButton[live.length + tools.length];
+        System.arraycopy(live, 0, buttons, 0, live.length);
+        System.arraycopy(tools, 0, buttons, live.length, tools.length);
+        reviewPage = page(review, tools);
+        reviewPage.setVisibility(View.GONE);
+        galleryView = new GalleryView(this);
+        galleryView.callbacks = this;
         panel = new PanelView(this);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(ThermalView.BG);
-        root.addView(column, new FrameLayout.LayoutParams(match, match));
-        root.addView(panel, new FrameLayout.LayoutParams(match, match));
+        for (View v : new View[]{page(view, live), galleryView, reviewPage, panel}) {
+            root.addView(v, new FrameLayout.LayoutParams(match, match));
+        }
         setContentView(root);
 
         tilt = new OrientationEventListener(this) {
@@ -188,19 +233,39 @@ public final class MainActivity extends Activity implements CameraSession.Listen
 
     @Override protected void onDestroy() {
         unregisterReceiver(receiver);
+        disk.shutdown();                                 // pending saves still finish
+        thumbs.shutdownNow();
         super.onDestroy();
     }
 
     @Override public void onBackPressed() {
         if (panel.isOpen()) panel.close();
+        else if (reviewing()) leaveReview();
+        else if (galleryView.isOpen()) onCloseGallery();
         else super.onBackPressed();
     }
 
     private void setUi(int degrees) {
         turn = degrees;
         view.setUi(turn);
+        review.setUi(turn);
+        galleryView.setUi(turn);
         panel.setUi(turn);
         for (IconButton b : buttons) b.setUi(turn);
+    }
+
+    private LinearLayout page(View content, IconButton[] row) {
+        int match = LinearLayout.LayoutParams.MATCH_PARENT;
+        LinearLayout bar = new LinearLayout(this);
+        for (IconButton x : row) bar.addView(x, new LinearLayout.LayoutParams(0, match, 1));
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setBackgroundColor(ThermalView.BG);
+        column.setClickable(true);                       // keep touches away from the page below
+        column.addView(content, new LinearLayout.LayoutParams(match, 0, 1));
+        column.addView(bar, new LinearLayout.LayoutParams(match,
+                Math.round(76 * getResources().getDisplayMetrics().density)));
+        return column;
     }
 
     private IconButton button(int icon, String label, View.OnClickListener l) {
@@ -303,6 +368,7 @@ public final class MainActivity extends Activity implements CameraSession.Listen
                 else s.setAutoShutter(false);
                 view.hold(500);
                 view.resetRange();
+                if (settings.maxHold) view.restartHold();
                 view.setMessage(null, null);
                 updateButtons();
             }
@@ -371,6 +437,7 @@ public final class MainActivity extends Activity implements CameraSession.Listen
         freeze.setEnabled(streaming || has);
         shutter.setEnabled(streaming);
         photo.setEnabled(streaming || has);
+        gallery.setEnabled(video == null);
         photo.setOn(video != null);
         photo.setLabel(video != null ? L.s("Stop", "Stopp") : photoLabel());
         if (streaming) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -384,6 +451,25 @@ public final class MainActivity extends Activity implements CameraSession.Listen
         if (!settings.autoShutter) w.add(L.s("Auto calibration off", "Auto-Abgleich aus"));
         view.setWarnings(w.toArray(new String[w.size()]));
         view.refresh(false);
+    }
+
+    private boolean reviewing() { return reviewed != null; }
+
+    /** The view the palette, options and range controls act on. */
+    private ThermalView active() { return reviewing() ? review : view; }
+
+    private void changed() {
+        if (!reviewing()) {
+            settingsChanged();
+            return;
+        }
+        reviewPalette.setPalette(review.settings.palette);
+        review.refresh(false);
+    }
+
+    private void setMaxHold(boolean on) {
+        view.setMaxHold(on);
+        toast(on ? L.s("Max hold on, keep the camera still", "Max-Hold an, Kamera ruhig halten") : L.s("Max hold off", "Max-Hold aus"));
     }
 
     void setLowGain(boolean low) {
@@ -406,26 +492,28 @@ public final class MainActivity extends Activity implements CameraSession.Listen
     };
 
     private void openPalettes() {
-        panel.open(L.s("Colour palette", "Farbpalette"), 0.6f, saveOnClose).palettes(new int[]{settings.palette}, new PanelView.Pick() {
+        final Settings s = active().settings;
+        panel.open(L.s("Colour palette", "Farbpalette"), 0.6f, saveOnClose).palettes(new int[]{s.palette}, new PanelView.Pick() {
             @Override public void set(int i) {
-                settings.palette = i;
-                if (settings.source == Settings.IR) settings.source = Settings.THERMAL;
-                settingsChanged();
+                s.palette = i;
+                if (s.source == Settings.IR) s.source = Settings.THERMAL;
+                changed();
             }
         });
     }
 
     @Override public void onRangeModeTapped() {
-        view.setManual(!settings.manual);
+        active().setManual(!active().settings.manual);
     }
 
     @Override public void onRangeValueTapped(final boolean high) {
-        view.setManual(true);
-        final boolean f = settings.fahrenheit;
-        float now = high ? settings.fixedHi : settings.fixedLo;
+        final ThermalView v = active();
+        v.setManual(true);
+        final boolean f = v.settings.fahrenheit;
+        float now = high ? v.settings.fixedHi : v.settings.fixedLo;
         keypad(high ? L.s("Upper limit", "Obere Grenze") : L.s("Lower limit", "Untere Grenze"), f ? now * 1.8f + 32 : now, "%.1f", f ? "°F" : "°C",
                 saveOnClose, new PanelView.Value() {
-                    @Override public void set(float v) { view.setLimit(high, f ? (v - 32) / 1.8f : v); }
+                    @Override public void set(float t) { v.setLimit(high, f ? (t - 32) / 1.8f : t); }
                 });
     }
 
@@ -440,7 +528,7 @@ public final class MainActivity extends Activity implements CameraSession.Listen
         final PanelView.Value apply = new PanelView.Value() {
             @Override public void set(float v) {
                 target.set(Math.max(min, Math.min(max, v)));
-                settingsChanged();
+                changed();
             }
         };
         final float[] current = {value};
@@ -453,15 +541,16 @@ public final class MainActivity extends Activity implements CameraSession.Listen
             @Override public void run() {
                 final float at = panel.scrollPosition();
                 keypad(label, current[0], format, unit, new Runnable() {
-                    @Override public void run() { openOptions(at); }
+                    @Override public void run() {
+                        if (reviewing()) openReviewOptions(at);
+                        else openOptions(at);
+                    }
                 }, apply);
             }
         });
     }
 
-    private void openOptions(float scroll) {
-        final Settings s = settings;
-        panel.open(L.s("Options", "Optionen"), 0.6f, saveOnClose);
+    private void evaluationSliders(final Settings s) {
         slider(L.s("Minimum span in auto", "Mindestspanne bei Auto"), s.minSpan, 0, 30, 0.5f, "%.1f", "K", new PanelView.Value() {
             @Override public void set(float v) { s.minSpan = v; }
         });
@@ -471,11 +560,20 @@ public final class MainActivity extends Activity implements CameraSession.Listen
         slider(L.s("Reflected temperature", "Reflektierte Temperatur"), s.reflected, -40, 150, 1, "%.1f", "°C", new PanelView.Value() {
             @Override public void set(float v) { s.reflected = v; }
         });
+    }
+
+    private void openOptions(float scroll) {
+        final Settings s = settings;
+        panel.open(L.s("Options", "Optionen"), 0.6f, saveOnClose);
+        evaluationSliders(s);
         panel.choice(L.s("Noise filter", "Rauschfilter"), new String[]{L.s("Off", "Aus"), "Normal", L.s("Strong", "Stark")}, new int[]{s.noiseFilter}, new PanelView.Pick() {
             @Override public void set(int i) {
                 s.noiseFilter = i;
                 settingsChanged();
             }
+        });
+        panel.toggle(L.s("Max hold", "Max-Hold"), s.maxHold, new PanelView.Toggle() {
+            @Override public void set(boolean on) { setMaxHold(on); }
         });
         panel.toggle(L.s("Automatic calibration (shutter)", "Automatischer Abgleich (Shutter)"), s.autoShutter, new PanelView.Toggle() {
             @Override public void set(boolean on) {
@@ -623,27 +721,273 @@ public final class MainActivity extends Activity implements CameraSession.Listen
     }
 
     private void savePhoto() {
-        if (!view.hasFrame()) return;
+        final Capture c = view.capture();
+        if (c == null) return;
         final Bitmap b = view.snapshot();
         final String csv = settings.csv ? view.csv() : null;
         final String name = fileName();
-        new Thread(new Runnable() {
+        inBackground(new Job() {
+            @Override public String run() throws Exception {
+                Exporter.png(getContentResolver(), name + ".png", Exporter.encode(b, c));
+                if (csv != null) Exporter.csv(getContentResolver(), name + ".csv", csv);
+                return csv == null ? L.s("Image saved", "Bild gespeichert") : L.s("Image and CSV saved", "Bild und CSV gespeichert");
+            }
+        }, null);
+    }
+
+    private interface Job {
+        /** @return message to show, or null */
+        String run() throws Exception;
+    }
+
+    /** Runs file work off the UI thread; after runs on the UI thread, only on success. */
+    private void inBackground(final Job job, final Runnable after) {
+        disk.execute(new Runnable() {
             @Override public void run() {
                 String msg;
+                boolean ok = false;
                 try {
-                    Exporter.png(getContentResolver(), name + ".png", b);
-                    if (csv != null) Exporter.csv(getContentResolver(), name + ".csv", csv);
-                    msg = csv == null ? L.s("Image saved", "Bild gespeichert") : L.s("Image and CSV saved", "Bild und CSV gespeichert");
+                    msg = job.run();
+                    ok = true;
                 } catch (Exception e) {
-                    log("Saving: " + e);
-                    msg = L.s("Saving failed: ", "Speichern fehlgeschlagen: ") + e.getMessage();
+                    log("Storage: " + e);
+                    msg = L.s("Failed: ", "Fehlgeschlagen: ") + e.getMessage();
                 }
                 final String m = msg;
+                final boolean good = ok;
                 ui.post(new Runnable() {
-                    @Override public void run() { toast(m); }
+                    @Override public void run() {
+                        if (good && after != null) after.run();
+                        if (m != null) toast(m);
+                    }
                 });
             }
-        }).start();
+        });
+    }
+
+    // ---- Gallery -------------------------------------------------------------
+
+    private void openGallery() {
+        galleryView.setVisibility(View.VISIBLE);
+        galleryView.setLoading();
+        loadGallery();
+    }
+
+    private void loadGallery() {
+        final AtomicReference<List<GalleryView.Item>> found = new AtomicReference<List<GalleryView.Item>>();
+        inBackground(new Job() {
+            @Override public String run() {
+                found.set(Exporter.list(getContentResolver()));
+                return null;
+            }
+        }, new Runnable() {
+            @Override public void run() { galleryView.setItems(found.get()); }
+        });
+    }
+
+    @Override public void onCloseGallery() {
+        galleryView.setVisibility(View.GONE);
+    }
+
+    @Override public void onThumbNeeded(final GalleryView.Item item) {
+        thumbs.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    final Bitmap b = Exporter.thumb(getContentResolver(), (Uri) item.id);
+                    ui.post(new Runnable() {
+                        @Override public void run() { galleryView.setThumb(item, b); }
+                    });
+                } catch (Exception e) {
+                    log("Thumbnail " + item.name + ": " + e);
+                }
+            }
+        });
+    }
+
+    @Override public void onOpen(final GalleryView.Item item) {
+        if (item.video) {
+            openElsewhere(item, "video/mp4");
+            return;
+        }
+        final AtomicReference<Capture> found = new AtomicReference<Capture>();
+        final AtomicReference<byte[]> file = new AtomicReference<byte[]>();
+        inBackground(new Job() {
+            @Override public String run() throws Exception {
+                file.set(Exporter.read(getContentResolver(), (Uri) item.id));
+                found.set(Capture.fromPng(file.get()));
+                return null;
+            }
+        }, new Runnable() {
+            @Override public void run() {
+                if (reviewing() || !galleryView.isOpen()) return;
+                if (found.get() == null) {               // taken before raw data was stored
+                    openElsewhere(item, "image/png");
+                    return;
+                }
+                reviewed = item;
+                reviewFile = file.get();
+                review.settings.fahrenheit = settings.fahrenheit;
+                review.settings.interpolate = settings.interpolate;
+                review.load(found.get());
+                List<String> w = new ArrayList<String>();
+                if (found.get().maxHold) w.add("MAX HOLD");
+                if (found.get().low) w.add(L.s("550 °C range: estimated values", "550-°C-Bereich: Werte geschätzt"));
+                review.setWarnings(w.toArray(new String[w.size()]));
+                reviewState = review.capture().encode();
+                reviewPalette.setPalette(review.settings.palette);
+                reviewPage.setVisibility(View.VISIBLE);
+            }
+        });
+    }
+
+    private void openElsewhere(GalleryView.Item item, String type) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType((Uri) item.id, type)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        } catch (ActivityNotFoundException e) {
+            toast(L.s("No app can open this file", "Keine App kann diese Datei öffnen"));
+        }
+    }
+
+    // ---- Evaluating a saved photo ----------------------------------------------
+
+    private boolean reviewDirty() {
+        return !Arrays.equals(reviewState, review.capture().encode());
+    }
+
+    private void leaveReview() {
+        if (!reviewDirty()) {
+            closeReview();
+            return;
+        }
+        panel.open(L.s("Save changes?", "Änderungen speichern?"), 0.6f, null)
+                .buttons(new String[]{L.s("Discard", "Verwerfen"), L.s("Save", "Speichern")}, new PanelView.Pick() {
+                    @Override public void set(int i) {
+                        panel.close();
+                        if (i == 0) closeReview();
+                        else saveReview(new Runnable() {
+                            @Override public void run() { closeReview(); }
+                        });
+                    }
+                });
+    }
+
+    private void closeReview() {
+        reviewed = null;
+        reviewFile = reviewState = null;
+        reviewPage.setVisibility(View.GONE);
+    }
+
+    /** Rewrites the photo with the current evaluation. The raw data in it never changes. */
+    private void saveReview(final Runnable after) {
+        final GalleryView.Item item = reviewed;
+        final Capture c = review.capture();
+        final Bitmap b = review.snapshot();
+        final byte[] original = reviewFile;
+        final AtomicReference<byte[]> written = new AtomicReference<byte[]>();
+        inBackground(new Job() {
+            @Override public String run() throws Exception {
+                written.set(Exporter.encode(b, c));
+                Exporter.replace(getContentResolver(), (Uri) item.id, written.get(), original);
+                return after == null ? L.s("Saved", "Gespeichert") : null;
+            }
+        }, new Runnable() {
+            @Override public void run() {
+                galleryView.refreshThumb(item.id);
+                if (item == reviewed) {
+                    reviewFile = written.get();
+                    reviewState = c.encode();
+                }
+                if (after != null) after.run();
+            }
+        });
+    }
+
+    private void shareReview() {
+        final Uri u = (Uri) reviewed.id;
+        Runnable share = new Runnable() {
+            @Override public void run() {
+                startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("image/png")
+                        .putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null));
+            }
+        };
+        if (reviewDirty()) saveReview(share);
+        else share.run();
+    }
+
+    private void openReviewOptions(float scroll) {
+        final Settings s = review.settings;
+        panel.open(L.s("Evaluation", "Auswertung"), 0.6f, null);
+        evaluationSliders(s);
+        panel.choice(L.s("View", "Ansicht"), new String[]{L.s("Thermal", "Wärme"), L.s("Thermal + IR", "Wärme + IR"), L.s("IR only", "Nur IR")}, new int[]{s.source}, new PanelView.Pick() {
+            @Override public void set(int i) {
+                s.source = i;
+                changed();
+            }
+        });
+        panel.toggle(L.s("Max, min and centre in image", "Max, Min und Mitte im Bild"), s.markers, new PanelView.Toggle() {
+            @Override public void set(boolean on) {
+                s.markers = on;
+                changed();
+            }
+        });
+        panel.toggle("Fahrenheit", s.fahrenheit, new PanelView.Toggle() {
+            @Override public void set(boolean on) {
+                s.fahrenheit = on;
+                changed();
+            }
+        });
+        panel.buttons(new String[]{L.s("Rotate image", "Bild drehen"), L.s("Save CSV", "CSV speichern")}, new PanelView.Pick() {
+            @Override public void set(int i) {
+                if (i == 0) {
+                    review.turnPhoto();
+                    return;
+                }
+                final String csv = review.csv(), name = reviewed.name.replace(".png", "") + ".csv";
+                panel.close();
+                inBackground(new Job() {
+                    @Override public String run() throws Exception {
+                        Exporter.csv(getContentResolver(), name, csv);
+                        return L.s("CSV saved", "CSV gespeichert");
+                    }
+                }, null);
+            }
+        });
+        panel.buttons(new String[]{L.s("Clear measurements", "Messungen löschen"), L.s("Delete photo", "Foto löschen")}, new PanelView.Pick() {
+            @Override public void set(int i) {
+                if (i == 1) {
+                    confirmDelete();
+                    return;
+                }
+                review.clearMeasurements();
+                panel.close();
+            }
+        });
+        panel.scrollTo(scroll);
+    }
+
+    private void confirmDelete() {
+        final GalleryView.Item item = reviewed;
+        panel.open(L.s("Delete this photo for good?", "Foto endgültig löschen?"), 0.6f, null)
+                .buttons(new String[]{L.s("Cancel", "Abbrechen"), L.s("Delete", "Löschen")}, new PanelView.Pick() {
+                    @Override public void set(int i) {
+                        panel.close();
+                        if (i == 0) return;
+                        inBackground(new Job() {
+                            @Override public String run() throws Exception {
+                                if (getContentResolver().delete((Uri) item.id, null, null) < 1) {
+                                    throw new IOException(L.s("not deleted", "nicht gelöscht"));
+                                }
+                                return L.s("Photo deleted", "Foto gelöscht");
+                            }
+                        }, new Runnable() {
+                            @Override public void run() {
+                                if (item == reviewed) closeReview();
+                                loadGallery();
+                            }
+                        });
+                    }
+                });
     }
 
     void showDiagnostics() {
@@ -665,7 +1009,9 @@ public final class MainActivity extends Activity implements CameraSession.Listen
     }
 
     void toast(String s) {
-        view.showToast(s);
+        if (reviewing()) review.showToast(s);
+        else if (galleryView.isOpen()) galleryView.showToast(s);
+        else view.showToast(s);
     }
 
     // ---- Persisting settings -------------------------------------------

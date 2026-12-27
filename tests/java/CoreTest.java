@@ -201,6 +201,37 @@ public class CoreTest {
         st = new Settings(); st.emissivity = 1; a = new Analysis(); Frame g = new Frame(256, 192); g.low = true;
         Arrays.fill(g.thermal, (char) Math.round(238.87 * 64)); g.thermal[0] = (char) Math.round(241.35 * 64); a.update(g, st, true);
         check("Low gain conversion: " + a.lo + " / " + a.hi, Math.abs(a.lo - 23.13) < .5 && Math.abs(a.hi - 35.56) < .5);
+        // Max hold: a spike in one frame stays, restart forgets it
+        st = new Settings(); st.emissivity = 1; st.noiseFilter = 0; st.maxHold = true; a = new Analysis();
+        a.update(f, st, true); float calm = a.celsius[P];
+        a.update(noisy(f, rnd, 640), st, true); float spike = a.celsius[P];
+        a.update(f, st, true);
+        check("Max hold keeps a one-frame spike", spike - calm > 8 && a.celsius[P] == spike);
+        a.resetHold(); a.update(f, st, true);
+        check("Max hold restart", a.celsius[P] == calm);
+
+        // Raw data inside the PNG
+        Capture c = new Capture(); c.w = 256; c.h = 192; c.ir = f.ir; c.thermal = f.thermal; c.low = true; c.time = 1234567890123L;
+        c.rotation = 270; c.emissivity = 0.93f; c.reflected = 21; c.lo = 18; c.hi = 33; c.minSpan = 5; c.palette = 3; c.markers = true; c.manual = true;
+        c.spots = new int[][]{{255, 191}, {0, 0}}; c.regions = new int[][]{{10, 20, 30, 40}};
+        java.awt.image.BufferedImage im = new java.awt.image.BufferedImage(768, 1120, 1);
+        ByteArrayOutputStream bo = new ByteArrayOutputStream(); javax.imageio.ImageIO.write(im, "png", bo);
+        byte[] png = c.intoPng(bo.toByteArray());
+        Capture r = Capture.fromPng(png);
+        check("Capture survives the PNG round trip", Arrays.equals(r.thermal, c.thermal) && Arrays.equals(r.ir, c.ir) && r.low && r.time == c.time
+                && r.rotation == 270 && r.emissivity == 0.93f && r.palette == 3 && r.manual && Arrays.deepEquals(r.spots, c.spots)
+                && Arrays.deepEquals(r.regions, c.regions) && Arrays.equals(r.encode(), c.encode()));
+        check("PNG stays readable for other programs", javax.imageio.ImageIO.read(new ByteArrayInputStream(png)).getHeight() == 1120);
+        System.out.println("        raw data adds " + (png.length - bo.size()) / 1024 + " KB");
+        check("PNG without raw data", Capture.fromPng(bo.toByteArray()) == null && Capture.fromPng(new byte[3]) == null);
+        Files.write(Paths.get("build/capture.png"), png);
+        int odd = 0;                                         // damaged files must fail cleanly, never crash or hang
+        for (int i = 0; i < 3000; i++) {
+            byte[] bad = i % 3 == 0 ? Arrays.copyOf(png, rnd.nextInt(png.length)) : png.clone();
+            for (int k = 0; k < 3 && bad.length > 0; k++) bad[Math.max(0, bad.length - 1 - rnd.nextInt(png.length - bo.size() + 40)) % bad.length] ^= 1 << rnd.nextInt(8);
+            try { Capture.fromPng(bad); } catch (IOException e) { } catch (RuntimeException e) { odd++; e.printStackTrace(); }
+        }
+        check("Damaged files are rejected cleanly", odd == 0);
         st = new Settings();
         long t0 = System.nanoTime();
         for (int i = 0; i < 200; i++) a.update(f, st, true);

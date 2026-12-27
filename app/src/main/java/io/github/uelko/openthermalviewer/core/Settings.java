@@ -20,4 +20,5 @@ public final class Settings {
     public int noiseFilter = NORMAL;
     public boolean lowGain = false;                 // 550 °C range; only valid while the camera is plugged in
     public boolean autoShutter = true;              // deliberately not persisted: readings drift while off
+    public boolean maxHold = false;                 // show the hottest value seen per pixel; not persisted
 }

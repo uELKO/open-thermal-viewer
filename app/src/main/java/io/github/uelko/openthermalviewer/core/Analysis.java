@@ -22,12 +22,34 @@ public final class Analysis {
     private float[] smooth = new float[0], diff = new float[0];   // raw values with fractions
     private float noise = -1;                          // estimated noise of one frame, in raw units
     private boolean restart = true;
+    private float[] hold = new float[0];                 // per pixel maximum of smooth
+    private boolean holdEmpty = true, holdLow;
+    private float[] shown = new float[0];                // what is displayed: smooth or hold
     private float easeLo = Float.NaN, easeHi = Float.NaN;
 
     public void resetRange() {
         easeLo = easeHi = Float.NaN;
         restart = true;
         noise = -1;
+    }
+
+    /** Starts max hold afresh from the current image. */
+    public void resetHold() { holdEmpty = true; }
+
+    /** The raw values behind the displayed image, rounded to camera units. */
+    public char[] rawValues() {
+        char[] r = new char[w * h];
+        for (int i = 0; i < r.length; i++) r[i] = (char) Math.min(65535, Math.round(shown[i]));
+        return r;
+    }
+
+    private void hold(Frame f, boolean on, boolean fresh) {
+        if (!on || holdLow != f.low) holdEmpty = true;
+        holdLow = f.low;
+        if (!on) return;
+        if (holdEmpty) System.arraycopy(smooth, 0, hold, 0, hold.length);
+        else if (fresh) for (int i = 0; i < hold.length; i++) if (smooth[i] > hold[i]) hold[i] = smooth[i];
+        holdEmpty = false;
     }
 
     /**
@@ -91,6 +113,8 @@ public final class Analysis {
             argb = new int[w * h];
             smooth = new float[w * h];
             diff = new float[w * h];
+            hold = new float[w * h];
+            holdEmpty = true;
             hiI = loI = -1;
             resetRange();
         }
@@ -99,15 +123,17 @@ public final class Analysis {
             buildTable(s.emissivity, s.reflected, f.low);
         }
         if (fresh || restart) denoise(f, s.noiseFilter);
+        hold(f, s.maxHold, fresh);
+        shown = s.maxHold ? hold : smooth;
         int hiNow = 0, loNow = 0;
 
         lo = Float.MAX_VALUE;
         hi = -Float.MAX_VALUE;
         double sum = 0;
         for (int i = 0; i < celsius.length; i++) {
-            int r = (int) smooth[i];
+            int r = (int) shown[i];
             float c = table[r];
-            if (r < 65535) c += (table[r + 1] - c) * (smooth[i] - r);
+            if (r < 65535) c += (table[r + 1] - c) * (shown[i] - r);
             celsius[i] = c;
             sum += c;
             if (c < lo) { lo = c; loNow = i; }

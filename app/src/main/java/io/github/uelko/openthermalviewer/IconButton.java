@@ -10,7 +10,7 @@ import android.view.View;
 
 /** Button of the bottom bar: icon on a 24 unit grid plus label. */
 public final class IconButton extends View {
-    public static final int FREEZE = 0, SHUTTER = 1, PHOTO = 2, PALETTE = 3, MENU = 4;
+    public static final int FREEZE = 0, SHUTTER = 1, PHOTO = 2, PALETTE = 3, MENU = 4, GALLERY = 5, BACK = 6, SAVE = 7, SHARE = 8;
 
     private final int icon;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -61,6 +61,8 @@ public final class IconButton extends View {
         p.setColor(colour);
         p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         p.setTextSize(12 * d);
+        float room = (ui % 180 == 0 ? getWidth() : getHeight()) - 3 * d, need = p.measureText(label);
+        if (need > room) p.setTextSize(12 * d * room / need);
         p.setTextAlign(Paint.Align.CENTER);
         c.drawText(label, cx, cy + 20 * d, p);
         c.restore();
@@ -97,6 +99,35 @@ public final class IconButton extends View {
                 c.drawCircle(12, 12, 10, p);
                 p.setStyle(Paint.Style.FILL);
                 c.drawCircle(12, 12, 6.5f, p);
+                break;
+            case GALLERY:
+                c.drawRoundRect(new RectF(6, 3, 21, 16), 2, 2, p);
+                c.drawLine(3, 8, 3, 19, p);
+                c.drawLine(3, 19.5f, 17, 19.5f, p);
+                c.drawLine(8.5f, 13.5f, 12, 9.5f, p);
+                c.drawLine(12, 9.5f, 14.5f, 12.5f, p);
+                c.drawLine(14.5f, 12.5f, 18.5f, 8, p);
+                break;
+            case BACK:
+                c.drawLine(4, 12, 20, 12, p);
+                c.drawLine(4, 12, 11, 5, p);
+                c.drawLine(4, 12, 11, 19, p);
+                break;
+            case SAVE:
+                c.drawLine(12, 3, 12, 14, p);
+                c.drawLine(7, 9.5f, 12, 14.5f, p);
+                c.drawLine(17, 9.5f, 12, 14.5f, p);
+                c.drawLine(4, 16, 4, 20, p);
+                c.drawLine(4, 20, 20, 20, p);
+                c.drawLine(20, 20, 20, 16, p);
+                break;
+            case SHARE:
+                c.drawLine(7, 12, 17, 6, p);
+                c.drawLine(7, 12, 17, 18, p);
+                p.setStyle(Paint.Style.FILL);
+                c.drawCircle(6, 12, 3, p);
+                c.drawCircle(18, 5.5f, 3, p);
+                c.drawCircle(18, 18.5f, 3, p);
                 break;
             case PALETTE:
                 p.setStyle(Paint.Style.FILL);

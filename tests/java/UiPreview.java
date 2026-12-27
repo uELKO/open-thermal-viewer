@@ -4,6 +4,7 @@ import io.github.uelko.openthermalviewer.core.L; import java.io.File; import jav
 /** Renders the UI with a real P3 frame through the Java2D shim in tests/shim and checks the gestures. */
 public class UiPreview {
     static final int W = 1080, H = 2200, BAR = Math.round(76 * 2.625f); static final float K = 2.625f;
+    static boolean review;
     static ThermalView v; static PanelView p; static Settings s; static int ui, fails; static String event = "";
     static void check(String n, boolean ok) { System.out.println((ok ? "  OK    " : "  FAILED ") + n); if (!ok) fails++; }
     static void ev(View t, int a, float x, float y) { t.onTouchEvent(new MotionEvent(a, x, y)); }
@@ -15,10 +16,14 @@ public class UiPreview {
     static void shot(String n) throws Exception {
         Bitmap b = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888); Canvas c = new Canvas(b);
         v.size(W, H - BAR); v.render(c);
-        String[] l = {v.isFrozen() ? L.s("Resume", "Weiter") : L.s("Hold", "Halten"), L.s("Shutter", "Abgleich"), L.s("Photo/Video", "Foto/Video"), "Palette", L.s("Options", "Optionen")};
-        for (int i = 0; i < 5; i++) {
-            IconButton k = new IconButton(new Context(), i, l[i]); k.setPalette(s.palette); k.setUi(ui); if (i == 2 && get(v, "sink") != null) { k.setOn(true); k.setLabel(L.s("Stop", "Stopp")); } k.size(W / 5, BAR);
-            c.save(); c.translate(i * W / 5, H - BAR); k.render(c); c.restore();
+        String[] l = {v.isFrozen() ? L.s("Resume", "Weiter") : L.s("Hold", "Halten"), L.s("Shutter", "Abgleich"), L.s("Photo/Video", "Foto/Video"), L.s("Gallery", "Galerie"), "Palette", L.s("Options", "Optionen")};
+        int[] icons = {0, 1, 2, 5, 3, 4};
+        if (review) { l = new String[]{L.s("Back", "Zurück"), L.s("Save", "Speichern"), L.s("Share", "Teilen"), "Palette", L.s("Options", "Optionen")}; icons = new int[]{6, 7, 8, 3, 4}; }
+        int nb = icons.length;
+        for (int i = 0; i < nb; i++) {
+            IconButton k = new IconButton(new Context(), icons[i], l[i]); k.setPalette(s.palette); k.setUi(ui); k.size(W / nb, BAR);
+            if (icons[i] == 2 && get(v, "sink") != null) { k.setOn(true); k.setLabel(L.s("Stop", "Stopp")); }
+            c.save(); c.translate(i * W / nb, H - BAR); k.render(c); c.restore();
         }
         p.size(W, H); if (p.isOpen()) p.render(c);
         java.awt.image.BufferedImage o = b.i;
@@ -137,6 +142,39 @@ public class UiPreview {
         check("Video size suits encoders " + size[0] + "x" + size[1], size[0] % 16 == 0 && size[1] % 16 == 0);
         turn(0); v.setFrame(f); shot("9_recording"); check("Turning the phone keeps the video format", vid[0].getWidth() == size[0]);
         javax.imageio.ImageIO.write(vid[0].i, "png", new File("build/ui_video.png")); v.setSink(null); v.setRecording(null);
+        // Max hold badge
+        turn(0); s.manual = false; v.setMaxHold(true); v.setFrame(f); shot("10_maxhold"); RectF hp = (RectF) get(v, "holdPill");
+        check("Max hold badge", hp.width() > 0); tap(v, hp.centerX(), hp.centerY()); v.setMaxHold(false);
+        // Evaluate a saved photo in a second view
+        v.clearMeasurements(); q = px(200.5f, 60.5f); tap(v, q[0], q[1]); q = px(90.5f, 100.5f); q2 = px(150.5f, 170.5f); drag(v, q[0], q[1], q2[0], q2[1]);
+        Capture cap = Capture.decode(v.capture().encode()); Bitmap th = v.snapshot(); s.markers = false; Bitmap before = v.snapshot(); s.markers = true;
+        ThermalView live = v; ThermalView rv = new ThermalView(new Context()); rv.callbacks = live.callbacks; rv.settings.smooth = true;
+        rv.load(cap); v = rv; s = rv.settings; review = true; shot("11_review");
+        check("Photo reopens unchanged", Arrays.equals(rv.capture().encode(), cap.encode()) && list("spots").size() == 1 && list("regions").size() == 1);
+        s.markers = false; Bitmap after = rv.snapshot(); s.markers = true; int diff = 0;   // live, the max marker is deliberately sticky
+        for (int y = 0; y < after.getHeight(); y += 7) for (int x = 0; x < after.getWidth(); x += 7) {
+            int c1p = before.i.getRGB(x, y), c2p = after.i.getRGB(x, y); if (Math.abs((c1p >> 8 & 255) - (c2p >> 8 & 255)) > 12) diff++; }
+        check("Evaluation looks like the photo (" + diff + " of 17000 samples differ)", after.getWidth() == before.getWidth() && diff < 20);
+        byte[] e0 = rv.capture().encode(); int w0 = rv.snapshot().getWidth(); turn(270); shot("12_review_landscape");
+        check("Turning the phone is not a change to the photo", Arrays.equals(e0, rv.capture().encode()) && rv.snapshot().getWidth() == w0);
+        s.emissivity = 0.5f; rv.refresh(false); check("New emissivity changes readings, not raw data", !Arrays.equals(e0, rv.capture().encode()) && Arrays.equals(rv.capture().thermal, cap.thermal));
+        turn(0); rv.turnPhoto(); check("Rotating a photo", rv.snapshot().getWidth() != w0);
+        // Gallery
+        final GalleryView gv = new GalleryView(new Context()); final Bitmap thumb = th; List<GalleryView.Item> its = new ArrayList<GalleryView.Item>();
+        for (int i = 0; i < 40; i++) its.add(new GalleryView.Item("id" + i, "n" + i, "27.12.26 14:" + (59 - i), i % 5 == 2));
+        gv.callbacks = new GalleryView.Callbacks() { public void onOpen(GalleryView.Item i) { event = i.name; } public void onCloseGallery() { event = "closed"; }
+            public void onThumbNeeded(GalleryView.Item i) { event = "t"; gv.setThumb(i, thumb); } };
+        gv.setItems(its);
+        for (int u : new int[]{0, 270}) {
+            gv.setUi(u); gv.size(W, H); Bitmap gb = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888); gv.render(new Canvas(gb)); gb = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888); gv.render(new Canvas(gb));
+            java.awt.image.BufferedImage go = gb.i;
+            if (u != 0) { go = new java.awt.image.BufferedImage(H, W, 1); java.awt.Graphics2D gg = go.createGraphics(); gg.translate(H / 2.0, W / 2.0); gg.rotate(-Math.toRadians(u)); gg.drawImage(gb.i, -W / 2, -H / 2, null); }
+            javax.imageio.ImageIO.write(go, "png", new File("build/ui_13_gallery_" + u + ".png"));
+            float ux = 200, uy = 56 * K + 100, dx = ux - (u == 0 ? W : H) / 2f, dy = uy - (u == 0 ? H : W) / 2f;
+            tap(gv, u == 0 ? ux : dy + W / 2f, u == 0 ? uy : -dx + H / 2f); check("Gallery opens the tapped photo at " + u, event.equals("n0"));
+        }
+        gv.setUi(0); drag(gv, 500, 1500, 500, 700); gv.render(new Canvas(Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)));
+        tap(gv, 200, 56 * K + 100); check("Gallery scrolls (" + event + ")", !event.equals("n0")); tap(gv, W - 60, 60); check("Gallery closes", event.equals("closed"));
         System.out.println(fails == 0 ? "\nall passed" : "\n" + fails + " failed"); System.exit(fails);
     }
 }

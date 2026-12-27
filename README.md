@@ -84,6 +84,7 @@ sudo apt install openjdk-21-jdk-headless aapt apksigner zipalign dalvik-exchange
 ```bash
 ./test.sh                       # protocol, frame assembly, radiometry, noise filter
 ./preview.sh Roboto.ttf en      # renders the UI to build/ui_*.png and checks the gestures
+python3 docs/frame.py           # puts those pictures into the phone frame used in this README
 ```
 
 ## How it works

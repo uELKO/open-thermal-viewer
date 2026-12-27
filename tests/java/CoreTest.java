@@ -37,13 +37,15 @@ public class CoreTest {
     static class FakeCam implements UsbPort {
         final Deque<byte[]> transfers = new ArrayDeque<byte[]>();
         List<String> cmds = Collections.synchronizedList(new ArrayList<String>());
-        byte[] cur; int off, seq, starts, stallAt = -1, dieAt = -1; boolean alt, ee, live, closed; long t1, tee; byte[] last;
+        byte[] cur; int off, seq, starts, stallAt = -1, dieAt = -1; boolean alt, ee, live, closed; long t1, tee; byte[] last; int autoFfc = 1; boolean knowsAuto = true;
         
         public int control(int t, int r, int v, int i, byte[] d, int len, int to) {
             if (r == 0x20 && t == 0x41) {
                 last = d.clone();
                 int c = (d[0] & 255) << 8 | d[1] & 255;
                 cmds.add(String.format("%04x/%02x/%d", c, d[2], d[4]));
+                if (c == 0x1002 && !knowsAuto) return -1;
+                if (c == 0x1002 && (d[2] & 255) == 0x41) autoFfc = d[4];
                 if (c == 0x012F && (d[2] & 255) == 0x81) {
                     starts++;
                     if (!alt) t1 = System.nanoTime();
@@ -51,6 +53,7 @@ public class CoreTest {
                 }
                 return 18;
             }
+            if (r == 0x21 && t == 0xC1 && last[0] == 0x10) { d[0] = (byte) autoFfc; return 1; }
             if (r == 0x21 && t == 0xC1) { byte[] s = "P3".getBytes(); System.arraycopy(s, 0, d, 0, Math.min(len, 2)); return len; }
             if (r == 0x22 && t == 0xC1) return 1;
             if (r == 0xEE && t == 0x40 && i == 1) { ee = alt && System.nanoTime() - t1 > 900e6; tee = System.nanoTime(); return 0; }
@@ -90,6 +93,7 @@ public class CoreTest {
         public void onStreaming(CameraSession s, String i) { info = i; }
         public void onFrame(CameraSession s, Frame f) { frames.add(f); }
         public void onEnded(CameraSession s, String e) { error = e; ended = true; }
+        volatile int auto = -1; public void onAutoShutter(CameraSession s, boolean on, int r) { auto = r; }
         public void log(String l) { System.out.println("        " + l); }
     }
 
@@ -121,6 +125,7 @@ public class CoreTest {
             {Protocol.READ_SERIAL, "01018100070000000000000040000000104c"}, {Protocol.READ_HW_VERSION, "010181000a00000000000000400000001959"},
             {Protocol.START_STREAM, "012f81000000000000000000010000004930"}, {Protocol.GAIN_LOW, "012f41000000000000000000000000003c3a"},
             {Protocol.GAIN_HIGH, "012f41000100000000000000000000004939"}, {Protocol.SHUTTER, "01364300000000000000000000000000cd0b"}};
+        check("Auto shutter command layout", hex(Protocol.build(Protocol.AUTO_SHUTTER_ON)).startsWith("100241000100") && hex(Protocol.build(Protocol.READ_AUTO_SHUTTER)).startsWith("10028100010000000000000001"));
         boolean ok = true;
         for (Object[] r : ref) ok &= hex(Protocol.build((int[]) r[0])).equals(r[1]);
         check("All commands byte-identical to the vendor app", ok);
@@ -138,6 +143,21 @@ public class CoreTest {
         check("Shutter command sent", cam.cmds.contains("0136/43/0"));
         s.shutdown(); s.join(3000);
         check("Clean shutdown and release", l.error == null && cam.closed && !cam.alt);
+
+        cam = new FakeCam(); l = new Log(); s = start(cam, l);
+        s.setAutoShutter(false);
+        while (l.auto < 0 && !l.ended) Thread.sleep(5);
+        check("Auto shutter off is confirmed by reading back", l.auto == CameraSession.CONFIRMED && cam.autoFfc == 0);
+        s.shutdown(); s.join(3000);
+        check("Auto shutter is switched back on when closing", cam.autoFfc == 1 && cam.closed);
+        cam = new FakeCam(); cam.autoFfc = 0; l = new Log(); s = start(cam, l); s.ensureAutoShutter();
+        while (l.frames.size() < 5 && !l.ended) Thread.sleep(5);
+        check("Camera left with auto shutter off is repaired", cam.autoFfc == 1 && l.auto < 0);
+        s.shutdown(); s.join(3000);
+        cam = new FakeCam(); cam.knowsAuto = false; l = new Log(); s = start(cam, l); s.setAutoShutter(false);
+        while (l.frames.size() < 10 && !l.ended) Thread.sleep(5);
+        check("Unknown command is reported and the stream goes on", l.auto == CameraSession.REJECTED && l.frames.size() >= 10);
+        s.shutdown(); s.join(3000);
 
         cam = new FakeCam(); cam.stallAt = 5; l = new Log(); s = start(cam, l);
         while (l.frames.size() < 10 && !l.ended) Thread.sleep(20);

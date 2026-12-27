@@ -15,6 +15,11 @@ public final class Protocol {
     public static final int[] GAIN_HIGH = {0x012F, 0x0041, 0x0001, 0};
     public static final int[] SHUTTER = {0x0136, 0x0043, 0x0000, 0};
 
+    // Automatic shutter (FFC). Known from the vendor library, so always verify by reading back.
+    public static final int[] AUTO_SHUTTER_OFF = {0x1002, 0x0041, 0x0000, 0};
+    public static final int[] AUTO_SHUTTER_ON = {0x1002, 0x0041, 0x0001, 0};
+    public static final int[] READ_AUTO_SHUTTER = {0x1002, 0x0081, 0x0001, 1};
+
     private Protocol() {}
 
     public static int crc16(byte[] b, int len) {

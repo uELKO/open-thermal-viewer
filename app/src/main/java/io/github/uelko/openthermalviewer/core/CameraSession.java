@@ -17,10 +17,17 @@ public final class CameraSession extends Thread {
         void onStatus(CameraSession s, String text);
         void onStreaming(CameraSession s, String info);
         void onFrame(CameraSession s, Frame f);
+        /** Outcome of {@link #setAutoShutter}: CONFIRMED, UNCLEAR or REJECTED */
+        void onAutoShutter(CameraSession s, boolean on, int result);
         /** error == null: ended normally */
         void onEnded(CameraSession s, String error);
         void log(String line);
     }
+
+    public static final int CONFIRMED = 0, UNCLEAR = 1, REJECTED = 2;
+
+    // Queue markers, compared by identity
+    private static final int[] AUTO_ON = {}, AUTO_OFF = {}, AUTO_ENSURE_ON = {};
 
     private static final int CHUNK = 16384;
     private static final int STALL_MS = 4000;
@@ -33,6 +40,7 @@ public final class CameraSession extends Thread {
     private volatile boolean running = true;
     private volatile FrameAssembler asm;
     private UsbPort port;
+    private boolean autoOff;                             // we switched it off and owe the camera a reset
 
     public CameraSession(Opener opener, Listener out, Thread previous) {
         super("camera");
@@ -43,6 +51,16 @@ public final class CameraSession extends Thread {
 
     public void send(int[] cmd) {
         commands.add(cmd);
+    }
+
+    /** Switches the automatic shutter; the outcome arrives through the listener. */
+    public void setAutoShutter(boolean on) {
+        commands.add(on ? AUTO_ON : AUTO_OFF);
+    }
+
+    /** Silently repairs a camera that was left with the automatic shutter off. */
+    public void ensureAutoShutter() {
+        commands.add(AUTO_ENSURE_ON);
     }
 
     public void shutdown() {
@@ -79,6 +97,7 @@ public final class CameraSession extends Thread {
             if (running) error = e.toString();
         } finally {
             if (port != null) {
+                if (autoOff) trySend(Protocol.AUTO_SHUTTER_ON);
                 try { port.setStreamAlt(false); } catch (IOException ignored) { }
                 port.close();
             }
@@ -129,7 +148,11 @@ public final class CameraSession extends Thread {
                     restarts = 0;
                     out.onFrame(this, f);
                     int[] cmd;
-                    while ((cmd = commands.poll()) != null) write(cmd);
+                    while ((cmd = commands.poll()) != null) {
+                        if (cmd.length == 0) autoShutter(cmd);
+                        else write(cmd);
+                    }
+                    lastFrame = now();
                 }
             }
             if (now() - lastFrame > STALL_MS) {
@@ -148,6 +171,41 @@ public final class CameraSession extends Thread {
         int n = port.control(0x41, 0x20, 0, 0, b, b.length, 1000);
         if (n != b.length) throw new IOException("Command " + hex(b) + " rejected (" + n + ")");
         status();
+    }
+
+    /** Never throws: a camera that does not know the command must keep streaming. */
+    private void autoShutter(int[] what) {
+        int before = readAutoShutter();
+        if (what == AUTO_ENSURE_ON) {
+            boolean fix = before == 0;
+            if (fix) trySend(Protocol.AUTO_SHUTTER_ON);
+            out.log("auto shutter: " + before + (fix ? " -> " + readAutoShutter() : ""));
+            return;
+        }
+        boolean on = what == AUTO_ON;
+        boolean sent = trySend(on ? Protocol.AUTO_SHUTTER_ON : Protocol.AUTO_SHUTTER_OFF);
+        int after = readAutoShutter(), want = on ? 1 : 0;
+        if (sent) autoOff = !on;
+        // Only a value that actually changed proves that the camera listens.
+        int result = !sent ? REJECTED : after == want && before == 1 - want ? CONFIRMED : UNCLEAR;
+        out.log("auto shutter " + (on ? "on" : "off") + ": sent " + sent + ", " + before + " -> " + after);
+        out.onAutoShutter(this, on, result);
+    }
+
+    private boolean trySend(int[] cmd) {
+        byte[] b = Protocol.build(cmd);
+        boolean ok = port.control(0x41, 0x20, 0, 0, b, b.length, 500) == b.length;
+        port.control(0xC1, 0x22, 0, 0, new byte[1], 1, 500);
+        return ok;
+    }
+
+    /** @return 0, 1 or -1 if unknown */
+    private int readAutoShutter() {
+        if (!trySend(Protocol.READ_AUTO_SHUTTER)) return -1;
+        byte[] r = new byte[1];
+        int n = port.control(0xC1, 0x21, 0, 0, r, 1, 500);
+        port.control(0xC1, 0x22, 0, 0, new byte[1], 1, 500);
+        return n != 1 ? -1 : r[0] != 0 ? 1 : 0;
     }
 
     private byte[] read(int[] cmd) throws IOException {

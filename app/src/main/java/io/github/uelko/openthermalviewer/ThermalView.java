@@ -36,6 +36,13 @@ public final class ThermalView extends View {
         void onRangeValueTapped(boolean high);
     }
 
+    /** Receives the annotated image of every camera frame while a video is being recorded. */
+    public interface FrameSink {
+        /** @return null to skip this frame */
+        Canvas lock();
+        void post(Canvas c);
+    }
+
     static final int BG = 0xFF0E1114, TEXT = 0xFFF2F4F5, DIM = 0xFF9AA4AC;
     static final int HOT = 0xFFFF6B57, COLD = 0xFF5CB2FF, SPOT = 0xFFFFE08A, REGION = 0xFFB8F5C4;
     public static final float GAP = 0.5f, T_MIN = -40, T_MAX = 600;
@@ -51,7 +58,11 @@ public final class ThermalView extends View {
     private Frame frame;
     private Bitmap bmp;
     private boolean frozen;
-    private String message, hint, warning, toast;
+    private String message, hint, toast;
+    private String[] warnings = {};
+    private FrameSink sink;
+    private int sinkRotation;
+    private String recording;
     private int ui;
 
     private final List<int[]> spots = new ArrayList<int[]>();      // sensor coordinates {x, y}
@@ -196,8 +207,8 @@ public final class ThermalView extends View {
         invalidate();
     }
 
-    public void setWarning(String w) {
-        warning = w;
+    public void setWarnings(String... w) {
+        warnings = w;
         invalidate();
     }
 
@@ -298,13 +309,18 @@ public final class ThermalView extends View {
             if (zoom > 1.01f) chip.set(pill(c, String.format(Locale.getDefault(), L.s("%.1f×  reset", "%.1f×  zurücksetzen"), zoom), TEXT, 1, -1, 0));
             int n = 0;
             if (frozen) pill(c, L.s("FROZEN", "EINGEFROREN"), 0xFF9BE0FF, -1, -1, n++);
-            if (warning != null) pill(c, warning, HOT, -1, -1, n);
+            if (recording != null) pill(c, recording, HOT, -1, -1, n++);
+            for (String s : warnings) pill(c, s, HOT, -1, -1, n++);
         }
         readouts(c, w);
         if (message != null) drawMessage(c);
         if (toast != null) {
             if (frame == null) clip.set(area);
             pill(c, toast, TEXT, 0, 1, 0);
+        }
+        if (fresh && sink != null) {
+            removeCallbacks(record);
+            post(record);                                // after this traversal, with the readings just shown
         }
         fresh = tick = false;
     }
@@ -646,21 +662,35 @@ public final class ThermalView extends View {
         return (settings.rotation - ui + 360) % 360;
     }
 
+    private int exportScale() { return Math.max(4, 1024 / a.w); }
+
+    /** Size of photos and videos {width, height} for the given rotation; multiples of 16 as encoders want. */
+    private int[] exportSize(int rot) {
+        boolean t = rot % 180 != 0;
+        int k = exportScale();
+        return new int[]{(t ? a.h : a.w) * k, (t ? a.w : a.h) * k + 96};
+    }
+
     /** The whole image (no zoom) with markers and scale, enlarged four times. */
     public Bitmap snapshot() {
         int rot = exportRotation();
-        boolean t = rot % 180 != 0;
-        int k = Math.max(4, 1024 / a.w), iw = (t ? a.h : a.w) * k, ih = (t ? a.w : a.h) * k;
+        int[] size = exportSize(rot);
+        Bitmap out = Bitmap.createBitmap(size[0], size[1], Bitmap.Config.ARGB_8888);
+        drawExport(new Canvas(out), rot);
+        return out;
+    }
+
+    private void drawExport(Canvas c, int rot) {
+        int[] size = exportSize(rot);
+        int iw = size[0], ih = size[1] - 96;
         RectF screen = bounds;
         d = 2;
         textRot = 0;
         bounds = new RectF(0, 0, iw, ih);
-        Bitmap out = Bitmap.createBitmap(iw, ih + (int) (48 * d), Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(out);
         c.drawColor(BG);
         Matrix m = new Matrix();
         rotation(m, rot);
-        m.postScale(k, k);
+        m.postScale(exportScale(), exportScale());
         c.save();
         c.clipRect(bounds);
         drawImage(c, m);
@@ -675,8 +705,39 @@ public final class ThermalView extends View {
         d = density;
         textRot = ui;
         bounds = screen;
-        return out;
     }
+
+    // ---- Video -------------------------------------------------------------
+
+    /** Fixes the video orientation to the way the phone is held now. @return {width, height} */
+    public int[] prepareVideo() {
+        sinkRotation = exportRotation();
+        return exportSize(sinkRotation);
+    }
+
+    public void setSink(FrameSink s) {
+        sink = s;
+        removeCallbacks(record);
+        if (s != null) record.run();
+    }
+
+    /** Text of the recording badge, null for none. */
+    public void setRecording(String text) {
+        recording = text;
+        invalidate();
+    }
+
+    private final Runnable record = new Runnable() {
+        @Override public void run() {
+            Canvas c = sink == null || frame == null ? null : sink.lock();
+            if (c == null) return;
+            try {
+                drawExport(c, sinkRotation);
+            } finally {
+                sink.post(c);
+            }
+        }
+    };
 
     /** All pixel temperatures in °C, oriented like the photo. Uses ";" where the decimal separator is a comma. */
     public String csv() {

@@ -19,4 +19,5 @@ public final class Settings {
     public boolean csv = true;
     public int noiseFilter = NORMAL;
     public boolean lowGain = false;                 // 550 °C range; only valid while the camera is plugged in
+    public boolean autoShutter = true;              // deliberately not persisted: readings drift while off
 }

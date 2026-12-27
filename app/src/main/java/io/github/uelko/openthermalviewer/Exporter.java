@@ -8,7 +8,10 @@ import android.provider.MediaStore;
 
 import io.github.uelko.openthermalviewer.core.L;
 
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 
 /** Saves through MediaStore (no storage permission needed from Android 10 on). */
@@ -32,6 +35,29 @@ final class Exporter {
             o.write(text.getBytes("UTF-8"));
         } finally {
             o.close();
+        }
+    }
+
+    /** Copies a finished recording into the gallery. */
+    static void video(ContentResolver r, String name, File file) throws IOException {
+        Uri u = create(r, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, name, "video/mp4", "Movies/OpenThermalViewer");
+        boolean done = false;
+        try {
+            InputStream in = new FileInputStream(file);
+            try {
+                OutputStream o = open(r, u);
+                try {
+                    byte[] b = new byte[1 << 16];
+                    for (int n; (n = in.read(b)) > 0; ) o.write(b, 0, n);
+                } finally {
+                    o.close();
+                }
+            } finally {
+                in.close();
+            }
+            done = true;
+        } finally {
+            if (!done) r.delete(u, null, null);
         }
     }
 

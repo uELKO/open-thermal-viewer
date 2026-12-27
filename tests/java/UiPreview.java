@@ -15,9 +15,9 @@ public class UiPreview {
     static void shot(String n) throws Exception {
         Bitmap b = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888); Canvas c = new Canvas(b);
         v.size(W, H - BAR); v.render(c);
-        String[] l = {v.isFrozen() ? L.s("Resume", "Weiter") : L.s("Hold", "Halten"), L.s("Shutter", "Abgleich"), L.s("Photo", "Foto"), "Palette", L.s("Options", "Optionen")};
+        String[] l = {v.isFrozen() ? L.s("Resume", "Weiter") : L.s("Hold", "Halten"), L.s("Shutter", "Abgleich"), L.s("Photo/Video", "Foto/Video"), "Palette", L.s("Options", "Optionen")};
         for (int i = 0; i < 5; i++) {
-            IconButton k = new IconButton(new Context(), i, l[i]); k.setPalette(s.palette); k.setUi(ui); k.size(W / 5, BAR);
+            IconButton k = new IconButton(new Context(), i, l[i]); k.setPalette(s.palette); k.setUi(ui); if (i == 2 && get(v, "sink") != null) { k.setOn(true); k.setLabel(L.s("Stop", "Stopp")); } k.size(W / 5, BAR);
             c.save(); c.translate(i * W / 5, H - BAR); k.render(c); c.restore();
         }
         p.size(W, H); if (p.isOpen()) p.render(c);
@@ -128,6 +128,15 @@ public class UiPreview {
         }
         turn(0); float was = a.hi; s.lowGain = true; v.hold(1000); v.refresh(false); v.setFrame(cold);
         check("Frame stays correct when switching ranges", Math.abs(a.hi - was) < .01);
+        s.lowGain = false; v.hold(0); turn(270); final int[] size = v.prepareVideo(); final int[] n2 = {0}; final Bitmap[] vid = {null};
+        v.setSink(new ThermalView.FrameSink() {
+            public Canvas lock() { vid[0] = Bitmap.createBitmap(size[0], size[1], Bitmap.Config.ARGB_8888); return new Canvas(vid[0]); }
+            public void post(Canvas c) { n2[0]++; } });
+        v.setRecording("REC 0:12"); Thread.sleep(5); for (int i = 0; i < 5; i++) { v.setFrame(f); shot(null); shot(null); }
+        check("Video gets each camera frame exactly once (" + n2[0] + ")", n2[0] == 6);
+        check("Video size suits encoders " + size[0] + "x" + size[1], size[0] % 16 == 0 && size[1] % 16 == 0);
+        turn(0); v.setFrame(f); shot("9_recording"); check("Turning the phone keeps the video format", vid[0].getWidth() == size[0]);
+        javax.imageio.ImageIO.write(vid[0].i, "png", new File("build/ui_video.png")); v.setSink(null); v.setRecording(null);
         System.out.println(fails == 0 ? "\nall passed" : "\n" + fails + " failed"); System.exit(fails);
     }
 }

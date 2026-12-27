@@ -87,6 +87,13 @@ public final class IconButton extends View {
                 c.drawRect(3, 5, 12, 19, p);
                 break;
             case PHOTO:
+                if (on) {                                // recording: stop symbol
+                    p.setColor(0xFFFF6B57);
+                    c.drawCircle(12, 12, 10, p);
+                    p.setStyle(Paint.Style.FILL);
+                    c.drawRoundRect(new RectF(8, 8, 16, 16), 1.5f, 1.5f, p);
+                    break;
+                }
                 c.drawCircle(12, 12, 10, p);
                 p.setStyle(Paint.Style.FILL);
                 c.drawCircle(12, 12, 6.5f, p);

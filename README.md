@@ -32,6 +32,7 @@ monitor photo comes from a real phone and camera.</sub>
 - **Emissivity** and reflected temperature correction
 - **10 palettes:** Iron, Rainbow, Rainbow HC, Arctic, Lava, Blue-red, Hot metal, Amber, White hot, Black hot
 - **Photo** as annotated PNG, optionally with a CSV of every pixel temperature
+- **Video:** press and hold the photo button to record the annotated image as MP4
 - Freeze, up to 8× zoom, manual shutter calibration, IR overlay, °C / °F
 - English and German, chosen by the phone language
 
@@ -54,10 +55,19 @@ remove that line first.
 | Tap the image | Add a spot; tap it again to remove it |
 | Drag across the image | Add an area; drag inside to move, at a corner to resize, tap its label to remove |
 | Two fingers | Zoom and pan |
+| Tap **Photo/Video** | Save a photo |
+| Hold **Photo/Video** | Start a video; tap **Stop** to finish |
 | Tap **Auto / Manual** | Switch the temperature range mode |
 | Drag the handles or tap a number below the scale | Set the manual limits |
 
-Photos are saved to `Pictures/OpenThermalViewer`, CSV files to `Download/OpenThermalViewer`.
+Photos are saved to `Pictures/OpenThermalViewer`, videos to `Movies/OpenThermalViewer`, CSV files to
+`Download/OpenThermalViewer`.
+
+**Automatic calibration.** The camera closes its shutter about every 90 seconds, which clicks and freezes the image for a
+moment. You can switch this off under **Options**, for example for a video. Readings drift while it is off, so press
+**Shutter** now and then. The app shows a reminder and turns it back on when you close the app or unplug the camera. The
+command is known from the vendor library but not yet verified on every firmware; the app tells you whether the camera
+confirmed it.
 
 ## Accuracy
 

@@ -32,10 +32,13 @@ import io.github.uelko.openthermalviewer.core.Protocol;
 import io.github.uelko.openthermalviewer.core.Settings;
 import io.github.uelko.openthermalviewer.core.UsbPort;
 
+import java.io.File;
 import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -57,6 +60,8 @@ public final class MainActivity extends Activity implements CameraSession.Listen
     private int turn;
     private UsbManager usb;
     private CameraSession session;
+    private VideoRecorder video;
+    private String videoName;
     private boolean streaming, asked;
     private String info = L.s("No camera connected", "Keine Kamera verbunden");
 
@@ -76,8 +81,18 @@ public final class MainActivity extends Activity implements CameraSession.Listen
         shutter = button(IconButton.SHUTTER, L.s("Shutter", "Abgleich"), new View.OnClickListener() {
             @Override public void onClick(View v) { if (session != null) session.send(Protocol.SHUTTER); }
         });
-        photo = button(IconButton.PHOTO, L.s("Photo", "Foto"), new View.OnClickListener() {
-            @Override public void onClick(View v) { savePhoto(); }
+        photo = button(IconButton.PHOTO, photoLabel(), new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (video != null) stopVideo();
+                else savePhoto();
+            }
+        });
+        photo.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View v) {
+                if (video != null) stopVideo();
+                else startVideo();
+                return true;
+            }
         });
         palette = button(IconButton.PALETTE, "Palette", new View.OnClickListener() {
             @Override public void onClick(View v) { openPalettes(); }
@@ -141,6 +156,7 @@ public final class MainActivity extends Activity implements CameraSession.Listen
                 if (d == null || d.getVendorId() != Protocol.VID) return;
                 log("Camera unplugged");
                 settings.lowGain = false;
+                settings.autoShutter = true;
                 asked = false;
                 disconnect();
                 settingsChanged();
@@ -247,6 +263,7 @@ public final class MainActivity extends Activity implements CameraSession.Listen
     }
 
     private void disconnect() {
+        stopVideo();
         if (session != null) session.shutdown();
         session = null;
         streaming = false;
@@ -282,6 +299,8 @@ public final class MainActivity extends Activity implements CameraSession.Listen
                 streaming = true;
                 // The camera keeps its range across app restarts, so set it explicitly.
                 s.send(settings.lowGain ? Protocol.GAIN_LOW : Protocol.GAIN_HIGH);
+                if (settings.autoShutter) s.ensureAutoShutter();
+                else s.setAutoShutter(false);
                 view.hold(500);
                 view.resetRange();
                 view.setMessage(null, null);
@@ -300,6 +319,24 @@ public final class MainActivity extends Activity implements CameraSession.Listen
                 }
             });
         }
+    }
+
+    @Override public void onAutoShutter(final CameraSession s, final boolean on, final int result) {
+        ui.post(new Runnable() {
+            @Override public void run() {
+                if (s != session) return;
+                if (result == CameraSession.REJECTED) {
+                    settings.autoShutter = true;
+                    panel.close();
+                    settingsChanged();
+                    toast(L.s("Camera does not support this", "Kamera unterstützt das nicht"));
+                } else if (result == CameraSession.UNCLEAR) {
+                    toast(L.s("Sent, but not confirmed by the camera", "Gesendet, aber von der Kamera nicht bestätigt"));
+                } else {
+                    toast(on ? L.s("Auto calibration on", "Auto-Abgleich an") : L.s("Auto calibration off", "Auto-Abgleich aus"));
+                }
+            }
+        });
     }
 
     @Override public void onEnded(final CameraSession s, final String error) {
@@ -334,13 +371,18 @@ public final class MainActivity extends Activity implements CameraSession.Listen
         freeze.setEnabled(streaming || has);
         shutter.setEnabled(streaming);
         photo.setEnabled(streaming || has);
+        photo.setOn(video != null);
+        photo.setLabel(video != null ? L.s("Stop", "Stopp") : photoLabel());
         if (streaming) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
     void settingsChanged() {
         palette.setPalette(settings.palette);
-        view.setWarning(settings.lowGain ? L.s("550 °C range: estimated values", "550-°C-Bereich: Werte geschätzt") : null);
+        List<String> w = new ArrayList<String>();
+        if (settings.lowGain) w.add(L.s("550 °C range: estimated values", "550-°C-Bereich: Werte geschätzt"));
+        if (!settings.autoShutter) w.add(L.s("Auto calibration off", "Auto-Abgleich aus"));
+        view.setWarnings(w.toArray(new String[w.size()]));
         view.refresh(false);
     }
 
@@ -435,6 +477,13 @@ public final class MainActivity extends Activity implements CameraSession.Listen
                 settingsChanged();
             }
         });
+        panel.toggle(L.s("Automatic calibration (shutter)", "Automatischer Abgleich (Shutter)"), s.autoShutter, new PanelView.Toggle() {
+            @Override public void set(boolean on) {
+                s.autoShutter = on;
+                if (session != null && streaming) session.setAutoShutter(on);
+                settingsChanged();
+            }
+        });
         panel.choice(L.s("View", "Ansicht"), new String[]{L.s("Thermal", "Wärme"), L.s("Thermal + IR", "Wärme + IR"), L.s("IR only", "Nur IR")}, new int[]{s.source}, new PanelView.Pick() {
             @Override public void set(int i) {
                 s.source = i;
@@ -497,11 +546,87 @@ public final class MainActivity extends Activity implements CameraSession.Listen
         panel.scrollTo(scroll);
     }
 
+    private static String photoLabel() { return L.s("Photo/Video", "Foto/Video"); }
+
+    private static String fileName() {
+        return "thermal_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
+    }
+
+    // ---- Video -------------------------------------------------------------
+
+    private void startVideo() {
+        if (!streaming || !view.hasFrame()) {
+            toast(L.s("Connect the camera first", "Erst Kamera verbinden"));
+            return;
+        }
+        setFrozen(false);
+        final String name = fileName();
+        videoName = name;
+        int[] size = view.prepareVideo();
+        try {
+            video = new VideoRecorder(new File(getCacheDir(), name + ".mp4"), size[0], size[1], new VideoRecorder.Callback() {
+                @Override public void onFinished(File file, String error) { videoFinished(file, name, error); }
+            });
+            view.setSink(video);
+        } catch (Exception e) {
+            log("Video: " + e);
+            toast(L.s("Video recording failed", "Videoaufnahme fehlgeschlagen"));
+            stopVideo();
+            return;
+        }
+        videoClock.run();
+        updateButtons();
+    }
+
+    private final Runnable videoClock = new Runnable() {
+        @Override public void run() {
+            if (video == null) return;
+            int s = video.seconds();
+            view.setRecording(String.format(Locale.US, "REC %d:%02d", s / 60, s % 60));
+            ui.postDelayed(this, 250);
+        }
+    };
+
+    private void stopVideo() {
+        if (video == null) return;
+        final VideoRecorder v = video;
+        video = null;
+        view.setSink(null);
+        view.setRecording(null);
+        ui.removeCallbacks(videoClock);
+        v.stop();
+        ui.postDelayed(new Runnable() {
+            @Override public void run() { v.release(); }
+        }, 6000);                                        // after the writer has drained the encoder
+        updateButtons();
+    }
+
+    /** Writer thread: move the finished file into the gallery. */
+    private void videoFinished(final File file, final String name, String error) {
+        if (error == null) {
+            try {
+                Exporter.video(getContentResolver(), name + ".mp4", file);
+            } catch (Exception e) {
+                error = e.toString();
+            }
+        }
+        if (!file.delete()) log("Video: temporary file remains");
+        if (error != null) log("Video: " + error);
+        final String err = error;
+        ui.post(new Runnable() {
+            @Override public void run() {
+                if (err != null && video != null && name.equals(videoName)) stopVideo();       // encoder failed while recording
+                toast(err == null ? L.s("Video saved", "Video gespeichert")
+                        : L.s("Video recording failed", "Videoaufnahme fehlgeschlagen"));
+            }
+        });
+    }
+
     private void savePhoto() {
         if (!view.hasFrame()) return;
         final Bitmap b = view.snapshot();
         final String csv = settings.csv ? view.csv() : null;
-        final String name = "thermal_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
+        final String name = fileName();
         new Thread(new Runnable() {
             @Override public void run() {
                 String msg;
